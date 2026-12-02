@@ -26,7 +26,74 @@ const mmss = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 360
 const KEY = 'kval-nok-bd-v1';
 let st = { done: {}, wrong: {}, hist: [], tdone: 0, tok: 0 };
 try { const s = JSON.parse(localStorage.getItem(KEY) || 'null'); if (s) st = Object.assign(st, s); } catch (e) {}
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} };
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} schedulePush(); };
+
+/* ---------- синхронизация прогресса между устройствами (Yandex Cloud Function + YDB) ---------- */
+const API = 'https://functions.yandexcloud.net/d4eapijusd13pd1u7fov';
+const SKEY = 'kval-nok-sync';
+let sy = { code: '', at: 0 };
+try { sy = Object.assign(sy, JSON.parse(localStorage.getItem(SKEY) || '{}')); } catch (e) {}
+const saveSy = () => { try { localStorage.setItem(SKEY, JSON.stringify(sy)); } catch (e) {} };
+let pushT = null, syncErr = '';
+const FIELDS = ['done','wrong','hist','tstat','days','chk','examDate','last'];
+const payload = () => { const o = {}; FIELDS.forEach(k => { if (st[k] !== undefined) o[k] = st[k]; }); return o; };
+async function api(body, keepalive){
+  const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body), keepalive: !!keepalive });
+  let j = {}; try { j = await r.json(); } catch (e) {}
+  if (!r.ok) { const e = new Error(j.error || ('HTTP ' + r.status)); e.code = j.error; throw e; }
+  return j;
+}
+function merge(a, b){
+  a = a || {}; b = b || {}; const m = {};
+  m.done = Object.assign({}, b.done || {}, a.done || {});
+  const w = Object.assign({}, b.wrong || {}, a.wrong || {}); m.wrong = {};
+  Object.keys(w).forEach(k => { if (m.done[k] !== 1) m.wrong[k] = 1; });
+  const seen = new Set(); m.hist = [...(b.hist || []), ...(a.hist || [])].filter(h => { const k = h.k + h.s + h.n + h.d; if (seen.has(k)) return false; seen.add(k); return true; }).sort((x, y) => (x.d || 0) - (y.d || 0)).slice(-30);
+  m.tstat = {}; [b.tstat || {}, a.tstat || {}].forEach(t => Object.keys(t).forEach(k => { const x = m.tstat[k] || [0, 0]; m.tstat[k] = [Math.max(x[0], t[k][0]), Math.max(x[1], t[k][1])]; }));
+  m.days = {}; [b.days || {}, a.days || {}].forEach(t => Object.keys(t).forEach(k => { m.days[k] = Math.max(m.days[k] || 0, t[k]); }));
+  m.chk = {}; [b.chk || {}, a.chk || {}].forEach(t => Object.keys(t).forEach(k => { m.chk[k] = m.chk[k] || t[k]; }));
+  m.examDate = a.examDate || b.examDate; m.last = a.last || b.last;
+  return m;
+}
+function schedulePush(){ if (!sy.code) return; clearTimeout(pushT); pushT = setTimeout(push, 15000); }
+async function push(keepalive){
+  if (!sy.code) return; clearTimeout(pushT);
+  try { await api({ action: 'put', code: sy.code, data: payload() }, keepalive); sy.at = Date.now(); syncErr = ''; saveSy(); }
+  catch (e) { syncErr = e.code === 'not_found' ? 'Код не найден на сервере' : 'Сервер недоступен — прогресс сохранён на этом устройстве'; }
+}
+async function pull(){
+  if (!sy.code) return false;
+  try { const j = await api({ action: 'get', code: sy.code }); Object.assign(st, merge(st, j.data)); try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} await push(); return true; }
+  catch (e) { syncErr = e.code === 'not_found' ? 'Код не найден на сервере' : 'Сервер недоступен — прогресс сохранён на этом устройстве'; return false; }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && pushT) push(true); });
+function syncView(){
+  const t = sy.at ? new Date(sy.at).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
+  app.innerHTML = `${back()}<h1>Прогресс на всех устройствах</h1>
+  <p class="mut">Прогресс хранится на сервере под личным кодом. Введите этот код на другом компьютере или телефоне — и продолжите с того же места. Почта и имя не нужны.</p>
+  ${sy.code ? `<div class="card" style="margin-top:20px"><div class="small mut">Ваш код</div><div style="font-size:clamp(28px,6vw,40px);font-weight:600;color:#19486e;letter-spacing:.04em;margin:6px 0 14px">${esc(sy.code)}</div>
+    <div class="row"><button class="btn" id="cp">Скопировать код</button><button class="btn o" id="sn">Синхронизировать сейчас</button></div>
+    <p class="small ${syncErr?'no':'mut'}" style="margin:14px 0 0" id="st">${syncErr ? esc(syncErr) : t ? 'Последняя синхронизация: ' + t : ''}</p>
+    <p class="small mut" style="margin:14px 0 0">Сохраните код в заметках или отправьте себе в мессенджер. Без кода восстановить прогресс не получится.</p></div>
+    <p style="margin-top:20px"><button class="tog" id="off">Отключить синхронизацию на этом устройстве</button></p>`
+  : `<div class="card" style="margin-top:20px"><h3>Новый код</h3><p class="small mut">Тренажёр создаст код и сохранит текущий прогресс на сервере.</p><button class="btn" id="nw">Включить синхронизацию</button></div>
+    <div class="card" style="margin-top:12px"><h3>У меня уже есть код</h3><p class="small mut">Прогресс с сервера объединится с прогрессом на этом устройстве.</p>
+    <div class="row"><input class="ans" id="cd" placeholder="NOK-XXXX-XXXX" autocomplete="off" style="text-transform:uppercase;width:240px"><button class="btn" id="go">Подключить</button></div></div>
+    <p class="small ${syncErr?'no':'mut'}" id="st" style="margin-top:14px">${esc(syncErr)}</p>`}`;
+  const msg = (t, bad) => { const e = $('#st'); if (e) { e.textContent = t; e.className = 'small ' + (bad ? 'no' : 'mut'); } };
+  if (sy.code) {
+    $('#cp').onclick = async () => { try { await navigator.clipboard.writeText(sy.code); $('#cp').textContent = 'Скопировано'; } catch (e) { msg('Не удалось скопировать — перепишите код вручную'); } };
+    $('#sn').onclick = async () => { msg('Синхронизируем…'); await pull(); syncView(); };
+    $('#off').onclick = () => { if (!S.offc) { S.offc = 1; $('#off').textContent = 'Точно отключить? Прогресс на этом устройстве останется. Нажмите ещё раз'; return; } S.offc = 0; sy = { code: '', at: 0 }; saveSy(); syncErr = ''; syncView(); };
+  } else {
+    $('#nw').onclick = async () => { $('#nw').disabled = true; msg('Создаём код…'); try { const j = await api({ action: 'new' }); sy.code = j.code; saveSy(); await push(); syncView(); } catch (e) { $('#nw').disabled = false; msg('Сервер недоступен. Попробуйте позже — прогресс сохраняется на этом устройстве.', true); } };
+    const connect = async () => { const c = $('#cd').value.trim().toUpperCase().replace(/\s+/g, ''); const code = /^NOK-/.test(c) ? c : c.replace(/^NOK/, '').replace(/^(\w{4})(\w{4})$/, 'NOK-$1-$2');
+      if (!/^NOK-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(code)) { msg('Код выглядит так: NOK-XXXX-XXXX', true); return; }
+      msg('Подключаем…'); const prev = sy.code; sy.code = code; syncErr = ''; const ok = await pull();
+      if (ok) { saveSy(); syncView(); } else { sy.code = prev; msg(syncErr || 'Не получилось подключить код', true); syncErr = ''; } };
+    $('#go').onclick = connect; $('#cd').onkeydown = e => { if (e.key === 'Enter') connect(); };
+  }
+}
 
 /* Структура курса — topics.json (модули → главы → темы); у каждого вопроса q.m = [модуль, глава, тема] */
 let Q = [], M = [], byId = {}, QK = {};
@@ -192,7 +259,7 @@ document.addEventListener('keydown', e => { if (S.key) S.key(e); });
 function route(){
   clearInterval(timerId); S.key = null;
   const v = VIEW;
-  const views = {home, info, exam:examStart, topics, errors, search, tasks, 'tasks-exam':taskExamStart};
+  const views = {home, info, sync: syncView, exam:examStart, topics, errors, search, tasks, 'tasks-exam':taskExamStart};
   app.style.maxWidth = v==='home' ? '1100px' : '760px'; app.style.marginLeft = app.style.marginRight = 'auto'; (views[v]||home)(); toTop();
 }
 
@@ -253,7 +320,7 @@ function home(){
     <div class="card"><h3>Активность <span style="font-size:14px;font-weight:500;color:#566573">${streak?`${streak} ${plural(streak,'день','дня','дней')} подряд`:''}</span></h3><div class="sub">Последние 14 дней</div>
       <div class="days">${dayKeys.map(k=>{ const v=dd[k]||0; return `<i class="${v>=40?'l3':v>=15?'l2':v?'l1':''}" title="${k}: ${v}"></i>`; }).join('')}</div>
       <div class="dl"><span>2 недели назад</span><span>сегодня</span></div>
-      <div class="links"><a href="#info">Запись на экзамен и документы</a><a href="#topics">Поиск вопроса</a></div></div>
+      <div class="links"><a href="#sync">${sy.code?'Синхронизация: '+esc(sy.code):'Прогресс на всех устройствах'}</a><a href="#info">Запись на экзамен</a><a href="#topics">Поиск вопроса</a></div></div>
   </div>`;
   if($('#cont')) $('#cont').onclick=()=>session(nxt[0],nxt[1]);
   app.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{ const [mi,ci]=b.dataset.c.split('.').map(Number); session(mi,ci); });
@@ -486,6 +553,7 @@ function taskExamFinish(){
   calcW();
   Q.forEach(q => { byId[qid(q)] = q; (QK[tkey(q)] = QK[tkey(q)] || []).push(q); });
   route();
+  if (sy.code) pull().then(ok => { if (ok && ['home','topics'].includes(typeof VIEW !== 'undefined' ? VIEW : (location.hash||'#home').slice(1))) route(); });
 })();
 }
 }
