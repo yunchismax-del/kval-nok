@@ -1,4 +1,4 @@
-/* Тренажёр НОК · Kval Exams. Вставка: <div id="kval-nok"></div> и этот скрипт. Файлы nok-questions.json и nok-topics.json лежат рядом со скриптом. */
+/* Тренажёр НОК · Kval Exams. Вставка: <div id="kval-nok"></div> и этот скрипт. Файлы nok-topics.json и nok-demo.json лежат рядом со скриптом. */
 (function(){
 var BASE = (document.currentScript && document.currentScript.src || '').replace(/[^/]*$/, '');
 function start(){
@@ -28,19 +28,28 @@ let st = { done: {}, wrong: {}, hist: [], tdone: 0, tok: 0 };
 try { const s = JSON.parse(localStorage.getItem(KEY) || 'null'); if (s) st = Object.assign(st, s); } catch (e) {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} schedulePush(); };
 
-/* ---------- синхронизация прогресса между устройствами (Yandex Cloud Function + YDB) ---------- */
+/* ---------- доступ по ключу и синхронизация прогресса (Yandex Cloud Function + YDB) ---------- */
 const API = 'https://functions.yandexcloud.net/d4eapijusd13pd1u7fov';
-const SKEY = 'kval-nok-sync';
-let sy = { code: '', at: 0 };
-try { sy = Object.assign(sy, JSON.parse(localStorage.getItem(SKEY) || '{}')); } catch (e) {}
-const saveSy = () => { try { localStorage.setItem(SKEY, JSON.stringify(sy)); } catch (e) {} };
-let pushT = null, syncErr = '';
+const BUY = 'https://fsfrexams.ru/#rec488790972';
+const DBASE = typeof BASE === 'undefined' ? '' : BASE;
+const AKEY = 'kval-nok-access', DKEY = 'kval-nok-dev';
+let acc = { key: '', exp: 0, dev: 0, max: 0, at: 0 }, FULL = false, accErr = '';
+try { acc = Object.assign(acc, JSON.parse(localStorage.getItem(AKEY) || '{}')); } catch (e) {}
+let DEV = ''; try { DEV = localStorage.getItem(DKEY) || ''; } catch (e) {}
+if (!DEV) { DEV = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join(''); try { localStorage.setItem(DKEY, DEV); } catch (e) {} }
+const saveAcc = () => { try { localStorage.setItem(AKEY, JSON.stringify(acc)); } catch (e) {} };
+const ERR = { bad_key: 'Ключ не найден. Проверьте, что он введён без ошибок.', disabled: 'Ключ отключён. Напишите нам: fsfr-exams@yandex.ru.',
+  expired: 'Срок действия ключа закончился. Напишите нам, чтобы продлить доступ: fsfr-exams@yandex.ru.',
+  device_limit: 'Ключ уже активирован на максимальном числе устройств. Напишите нам, и мы сбросим список устройств: fsfr-exams@yandex.ru.',
+  net: 'Не удалось связаться с сервером. Проверьте интернет и попробуйте ещё раз.' };
+let pushT = null;
 const FIELDS = ['done','wrong','hist','tstat','days','chk','examDate','last'];
 const payload = () => { const o = {}; FIELDS.forEach(k => { if (st[k] !== undefined) o[k] = st[k]; }); return o; };
 async function api(body, keepalive){
-  const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body), keepalive: !!keepalive });
+  let r; try { r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body), keepalive: !!keepalive }); }
+  catch (e) { const x = new Error('net'); x.code = 'net'; throw x; }
   let j = {}; try { j = await r.json(); } catch (e) {}
-  if (!r.ok) { const e = new Error(j.error || ('HTTP ' + r.status)); e.code = j.error; throw e; }
+  if (!r.ok) { const e = new Error(j.error || ('HTTP ' + r.status)); e.code = j.error || 'net'; throw e; }
   return j;
 }
 function merge(a, b){
@@ -55,48 +64,65 @@ function merge(a, b){
   m.examDate = a.examDate || b.examDate; m.last = a.last || b.last;
   return m;
 }
-function schedulePush(){ if (!sy.code) return; clearTimeout(pushT); pushT = setTimeout(push, 15000); }
+function schedulePush(){ if (!FULL) return; clearTimeout(pushT); pushT = setTimeout(push, 15000); }
 async function push(keepalive){
-  if (!sy.code) return; clearTimeout(pushT);
-  try { await api({ action: 'put', code: sy.code, data: payload() }, keepalive); sy.at = Date.now(); syncErr = ''; saveSy(); }
-  catch (e) { syncErr = e.code === 'not_found' ? 'Код не найден на сервере' : 'Сервер недоступен — прогресс сохранён на этом устройстве'; }
-}
-async function pull(){
-  if (!sy.code) return false;
-  try { const j = await api({ action: 'get', code: sy.code }); Object.assign(st, merge(st, j.data)); try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} await push(); return true; }
-  catch (e) { syncErr = e.code === 'not_found' ? 'Код не найден на сервере' : 'Сервер недоступен — прогресс сохранён на этом устройстве'; return false; }
+  if (!FULL) return; clearTimeout(pushT); pushT = null;
+  try { await api({ action: 'put', key: acc.key, dev: DEV, data: payload() }, keepalive); acc.at = Date.now(); saveAcc(); } catch (e) {}
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && pushT) push(true); });
-function syncView(){
-  const t = sy.at ? new Date(sy.at).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
-  app.innerHTML = `${back()}<h1>Прогресс на всех устройствах</h1>
-  <p class="mut">Прогресс хранится на сервере под личным кодом. Введите этот код на другом компьютере или телефоне — и продолжите с того же места. Почта и имя не нужны.</p>
-  ${sy.code ? `<div class="card" style="margin-top:20px"><div class="small mut">Ваш код</div><div style="font-size:clamp(28px,6vw,40px);font-weight:600;color:#19486e;letter-spacing:.04em;margin:6px 0 14px">${esc(sy.code)}</div>
-    <div class="row"><button class="btn" id="cp">Скопировать код</button><button class="btn o" id="sn">Синхронизировать сейчас</button></div>
-    <p class="small ${syncErr?'no':'mut'}" style="margin:14px 0 0" id="st">${syncErr ? esc(syncErr) : t ? 'Последняя синхронизация: ' + t : ''}</p>
-    <p class="small mut" style="margin:14px 0 0">Сохраните код в заметках или отправьте себе в мессенджер. Без кода восстановить прогресс не получится.</p></div>
-    <p style="margin-top:20px"><button class="tog" id="off">Отключить синхронизацию на этом устройстве</button></p>`
-  : `<div class="card" style="margin-top:20px"><h3>Новый код</h3><p class="small mut">Тренажёр создаст код и сохранит текущий прогресс на сервере.</p><button class="btn" id="nw">Включить синхронизацию</button></div>
-    <div class="card" style="margin-top:12px"><h3>У меня уже есть код</h3><p class="small mut">Прогресс с сервера объединится с прогрессом на этом устройстве.</p>
-    <div class="row"><input class="ans" id="cd" placeholder="NOK-XXXX-XXXX" autocomplete="off" style="text-transform:uppercase;width:240px"><button class="btn" id="go">Подключить</button></div></div>
-    <p class="small ${syncErr?'no':'mut'}" id="st" style="margin-top:14px">${esc(syncErr)}</p>`}`;
+async function authorize(key){
+  const j = await api({ action: 'auth', key, dev: DEV });
+  acc = { key, exp: j.expires, dev: j.devices, max: j.max_dev, at: Date.now() }; saveAcc();
+  Object.assign(st, merge(st, j.data)); try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {}
+}
+async function loadFull(){
+  const j = await api({ action: 'content', key: acc.key, dev: DEV });
+  const bin = Uint8Array.from(atob(j.z), c => c.charCodeAt(0));
+  const txt = await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  setQ(JSON.parse(txt)); FULL = true;
+}
+async function loadDemo(){ const r = await fetch(DBASE + 'nok-demo.json'); setQ(await r.json()); FULL = false; }
+const lockIco = '<svg width="14" height="14" viewBox="0 0 24 24" style="vertical-align:-2px;margin-right:6px" fill="currentColor"><path d="M17 9h-1V7a4 4 0 0 0-8 0v2H7a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2zm-7-2a2 2 0 0 1 4 0v2h-4z"/></svg>';
+const FREE_TASKS = ['eff', 'npv', 'vm'];
+const locked = (mi, ci) => !FULL && !(mi === 0 && ci === 0);
+const taskLocked = g => !FULL && !FREE_TASKS.includes(g.id);
+function keyView(){
+  const d = acc.exp ? new Date(acc.exp * 1000).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+  app.innerHTML = `${back()}<h1>${FULL ? 'Доступ открыт' : 'Доступ к тренажёру'}</h1>
+  ${FULL ? `<div class="card" style="margin-top:20px"><div class="small mut">Ключ доступа</div><div style="font-size:clamp(22px,5vw,32px);font-weight:600;color:#19486e;letter-spacing:.03em;margin:6px 0 10px">${esc(acc.key)}</div>
+    <p class="small mut" style="margin:0 0 4px">Действует до ${esc(d)} · устройств: ${acc.dev} из ${acc.max}</p>
+    <p class="small mut" id="st" style="margin:0 0 16px">${acc.at ? 'Прогресс сохранён на сервере: ' + new Date(acc.at).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : ''}</p>
+    <div class="row"><button class="btn" id="sn">Сохранить прогресс сейчас</button></div>
+    <p class="small mut" style="margin:16px 0 0">Чтобы заниматься на другом устройстве, откройте там тренажёр и введите этот же ключ — прогресс подтянется.</p></div>
+    <p style="margin-top:20px"><button class="tog" id="off">Выйти на этом устройстве</button></p>`
+  : `${S.lockMsg ? `<p class="mut">${esc(S.lockMsg)}</p>` : ''}
+    <div class="card" style="margin-top:20px"><h3>Введите ключ доступа</h3><p class="small mut">Ключ выдаётся вместе с курсом подготовки к НОК. Он открывает все 18 глав, пробные экзамены и все типы расчётных задач, а прогресс сохраняется на сервере и доступен на любом устройстве.</p>
+    <div class="row"><input class="ans" id="kk" placeholder="KVAL-XXXX-XXXX-XXXX" autocomplete="off" style="text-transform:uppercase;width:300px"><button class="btn" id="go">Активировать</button></div>
+    <p class="small ${accErr ? 'no' : 'mut'}" id="st" style="margin:12px 0 0">${esc(accErr)}</p></div>
+    <div class="card" style="margin-top:12px"><h3>Ещё нет ключа?</h3><p class="small mut">Сейчас открыта демо-версия: глава 1 «Рынок ценных бумаг» и три типа расчётных задач.</p><a class="btn o" href="${BUY}" style="text-decoration:none;display:inline-block">Курс подготовки к НОК</a></div>`}`;
+  S.lockMsg = '';
   const msg = (t, bad) => { const e = $('#st'); if (e) { e.textContent = t; e.className = 'small ' + (bad ? 'no' : 'mut'); } };
-  if (sy.code) {
-    $('#cp').onclick = async () => { try { await navigator.clipboard.writeText(sy.code); $('#cp').textContent = 'Скопировано'; } catch (e) { msg('Не удалось скопировать — перепишите код вручную'); } };
-    $('#sn').onclick = async () => { msg('Синхронизируем…'); await pull(); syncView(); };
-    $('#off').onclick = () => { if (!S.offc) { S.offc = 1; $('#off').textContent = 'Точно отключить? Прогресс на этом устройстве останется. Нажмите ещё раз'; return; } S.offc = 0; sy = { code: '', at: 0 }; saveSy(); syncErr = ''; syncView(); };
+  if (FULL) {
+    $('#sn').onclick = async () => { msg('Сохраняем…'); await push(); keyView(); };
+    $('#off').onclick = () => { if (!S.offc) { S.offc = 1; $('#off').textContent = 'Точно выйти? Нажмите ещё раз'; return; } S.offc = 0; push().finally(() => { acc = { key: '', exp: 0, dev: 0, max: 0, at: 0 }; saveAcc(); loadDemo().then(() => go('home')); }); };
   } else {
-    $('#nw').onclick = async () => { $('#nw').disabled = true; msg('Создаём код…'); try { const j = await api({ action: 'new' }); sy.code = j.code; saveSy(); await push(); syncView(); } catch (e) { $('#nw').disabled = false; msg('Сервер недоступен. Попробуйте позже — прогресс сохраняется на этом устройстве.', true); } };
-    const connect = async () => { const c = $('#cd').value.trim().toUpperCase().replace(/\s+/g, ''); const code = /^NOK-/.test(c) ? c : c.replace(/^NOK/, '').replace(/^(\w{4})(\w{4})$/, 'NOK-$1-$2');
-      if (!/^NOK-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(code)) { msg('Код выглядит так: NOK-XXXX-XXXX', true); return; }
-      msg('Подключаем…'); const prev = sy.code; sy.code = code; syncErr = ''; const ok = await pull();
-      if (ok) { saveSy(); syncView(); } else { sy.code = prev; msg(syncErr || 'Не получилось подключить код', true); syncErr = ''; } };
-    $('#go').onclick = connect; $('#cd').onkeydown = e => { if (e.key === 'Enter') connect(); };
+    const activate = async () => {
+      let k = $('#kk').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (k.startsWith('KVAL')) k = k.slice(4);
+      if (k.length !== 12) { msg('Ключ выглядит так: KVAL-XXXX-XXXX-XXXX', true); return; }
+      const key = 'KVAL-' + k.slice(0, 4) + '-' + k.slice(4, 8) + '-' + k.slice(8);
+      $('#go').disabled = true; msg('Проверяем ключ…');
+      try { await authorize(key); msg('Загружаем все вопросы…'); await loadFull(); accErr = ''; await push(); go('home'); }
+      catch (e) { $('#go').disabled = false; msg(ERR[e.code] || ERR.net, true); }
+    };
+    $('#go').onclick = activate; $('#kk').onkeydown = e => { if (e.key === 'Enter') activate(); };
   }
 }
 
 /* Структура курса — topics.json (модули → главы → темы); у каждого вопроса q.m = [модуль, глава, тема] */
-let Q = [], M = [], byId = {}, QK = {};
+let Q = [], M = [], byId = {}, QK = {}, TOTAL = 0;
+function setQ(list){ Q = list.filter(q => q.m); byId = {}; QK = {}; Q.forEach(q => { byId[qid(q)] = q; (QK[tkey(q)] = QK[tkey(q)] || []).push(q); }); }
+const chTotal = (mi, ci) => M[mi].chapters[ci].topics.reduce((s, t) => s + (t.n || 0), 0);
 const qid = q => q.s + ':' + q.c;
 const tkey = q => q.m.join('.');
 const chOf = q => M[q.m[0]].chapters[q.m[1]];
@@ -109,7 +135,8 @@ const EXAM = [[3,q=>inCh(q,0,0)],[5,q=>inCh(q,0,1)],[4,q=>inCh(q,0,2)],[3,q=>inC
   [14,q=>inCh(q,0,7)||inCh(q,1,3)],[7,q=>inCh(q,1,0)],[2,q=>inCh(q,1,1)],[2,q=>inCh(q,1,2)],[4,q=>inCh(q,1,4)&&q.m[2]===0],[12,q=>inCh(q,1,4)&&q.m[2]>0],
   [5,q=>inCh(q,1,5)],[4,q=>inCh(q,1,6)],[4,q=>inCh(q,1,7)],[4,q=>inCh(q,1,8)||inCh(q,1,9)]];
 let EXW = {};
-function calcW(){ EXW = {}; EXAM.forEach(([k,f])=>{ const qs=Q.filter(f); qs.forEach(q=>{ const id=q.m[0]+'.'+q.m[1]; EXW[id]=(EXW[id]||0)+k/qs.length; }); }); }
+function calcW(){ EXW = {}; const tp = M.flatMap((m,mi)=>m.chapters.flatMap((c,ci)=>c.topics.map((t,ti)=>({m:[mi,ci,ti],n:t.n||0})))); TOTAL = tp.reduce((s,t)=>s+t.n,0);
+  EXAM.forEach(([k,f])=>{ const g=tp.filter(f), n=g.reduce((s,t)=>s+t.n,0); g.forEach(t=>{ const id=t.m[0]+'.'+t.m[1]; EXW[id]=(EXW[id]||0)+k*t.n/(n||1); }); }); }
 const chapters = () => M.flatMap((m,mi)=>m.chapters.map((c,ci)=>({mi,ci,t:c.t,qs:Q.filter(q=>q.m[0]===mi&&q.m[1]===ci)})));
 const ring = (v, th, label, sub) => { const R=34, C=2*Math.PI*R, a=(th*360-90)*Math.PI/180; return `<svg viewBox="0 0 84 84" class="rg"><circle cx="42" cy="42" r="${R}" fill="none" stroke="#d6e6ea" stroke-width="9"/>${v!=null?`<circle cx="42" cy="42" r="${R}" fill="none" stroke="${v>=th?'#1d7a4c':'#19486e'}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${C*Math.max(v,.001)} ${C}" transform="rotate(-90 42 42)"/>`:''}<line x1="${42+28*Math.cos(a)}" y1="${42+28*Math.sin(a)}" x2="${42+41*Math.cos(a)}" y2="${42+41*Math.sin(a)}" stroke="#d8b43f" stroke-width="3" stroke-linecap="round"/><text x="42" y="${sub?42:48}" text-anchor="middle" font-size="18" font-weight="600" fill="#19486e" font-family="Montserrat,Arial">${label}</text>${sub?`<text x="42" y="56" text-anchor="middle" font-size="10" fill="#6b7784" font-family="Montserrat,Arial">${sub}</text>`:''}</svg>`; };
 const unbreak = s => s.replace(/([^.:;!?\n])\n\n(?=[а-яёa-z(«"])/g, '$1 ');
@@ -258,14 +285,15 @@ ROOT.addEventListener('click', e => { const a = e.target.closest('a[href^="#"]')
 document.addEventListener('keydown', e => { if (S.key) S.key(e); });
 function route(){
   clearInterval(timerId); S.key = null;
-  const v = VIEW;
-  const views = {home, info, sync: syncView, exam:examStart, topics, errors, search, tasks, 'tasks-exam':taskExamStart};
+  let v = VIEW;
+  if (!FULL && (v==='exam'||v==='tasks-exam')) { S.lockMsg = v==='exam' ? 'Пробный экзамен доступен по ключу доступа.' : 'Пробная практика доступна по ключу доступа.'; v = 'key'; }
+  const views = {home, info, key: keyView, exam:examStart, topics, errors, search, tasks, 'tasks-exam':taskExamStart};
   app.style.maxWidth = v==='home' ? '1100px' : '760px'; app.style.marginLeft = app.style.marginRight = 'auto'; (views[v]||home)(); toTop();
 }
 
 /* Прогноз балла: точность по каждому разделу экзамена × число вопросов раздела в билете */
 function forecast(){
-  const ans = Q.filter(q=>qid(q) in st.done); if (ans.length < 30) return null;
+  if (!FULL) return null; const ans = Q.filter(q=>qid(q) in st.done); if (ans.length < 30) return null;
   const all = ans.filter(q=>st.done[qid(q)]===1).length / ans.length;
   let sum = 0, cov = 0;
   EXAM.forEach(([k,f])=>{ const a = ans.filter(f); const r = a.filter(q=>st.done[qid(q)]===1).length;
@@ -295,22 +323,23 @@ function home(){
   app.innerHTML = `<section class="hero">
     <div><div class="kk">Брокерская и дилерская деятельность</div><h1>Тренажёр НОК</h1>
       <p class="qq">Квалификация «Специалист по брокерско-дилерской деятельности», 6 уровень (08.00400.04)</p>
-      <div class="acts">${nc?`<button class="hb g" id="cont">${st.last?'Продолжить':'Начать'} · гл. ${nxt[1]+1} <small>модуль ${nxt[0]+1}</small></button>`:''}<a class="hb w" href="#exam">Пробный экзамен</a></div>
+      <div class="acts">${nc?`<button class="hb g" id="cont">${st.last?'Продолжить':'Начать'} · гл. ${nxt[1]+1} <small>модуль ${nxt[0]+1}</small></button>`:''}${FULL?'<a class="hb w" href="#exam">Пробный экзамен</a>':'<a class="hb w" href="#key">Ввести ключ доступа</a>'}</div>
+      ${FULL?'':`<div class="pln" style="color:#d8b43f">Демо-версия: открыта глава 1 и 3 типа задач. Полный доступ — по ключу, который выдаётся с курсом.</div>`}
       <div class="pln">${pln?`До экзамена <b>${pln.days} ${plural(pln.days,'день','дня','дней')}</b> · норма <b>${pln.perDay}</b> ${plural(pln.perDay,'вопрос','вопроса','вопросов')} в день · <a href="#info">план</a>`:`<a href="#info">Укажите дату экзамена</a> — рассчитаем дневную норму`}</div></div>
-    <div class="fc">${gauge(fc?fc.score:null)}<div class="lb">${fc?`Прогноз балла на экзамене сегодня · порог 64`:`Прогноз появится после 30 решённых вопросов`}</div></div>
+    <div class="fc">${gauge(fc?fc.score:null)}<div class="lb">${fc?`Прогноз балла на экзамене сегодня · порог 64`:FULL?`Прогноз появится после 30 решённых вопросов`:`Прогноз балла доступен в полной версии`}</div></div>
   </section>
   <div class="cols">
-    <div class="card"><h3>Теория <a href="#topics">Все темы →</a></h3><div class="sub">${nf0(done)} из ${nf0(Q.length)} вопросов решено</div>
+    <div class="card"><h3>Теория <a href="#topics">Все темы →</a></h3><div class="sub">${nf0(done)} из ${nf0(TOTAL||Q.length)} вопросов решено</div>
       <div class="chs lt">${M.map((_,mi)=>grp(mi)).join('')}</div>
       <div class="mini">
-        <a href="#exam"><b>Пробный экзамен</b>${exs.length?spark(exs,64,80):''}<span class="v">${ex?ex.s+' / 80':'—'}</span><small>${ex?(ex.s>=64?'последний сдан':'нужно 64'):'80 вопросов · 2 часа'}</small></a>
+        <a href="${FULL?'#exam':'#key'}"><b>${FULL?'':lockIco}Пробный экзамен</b>${exs.length?spark(exs,64,80):''}<span class="v">${ex?ex.s+' / 80':'—'}</span><small>${ex?(ex.s>=64?'последний сдан':'нужно 64'):'80 вопросов · 2 часа'}</small></a>
         <a href="#errors"><b>Мои ошибки</b><span class="v">${wrong}</span><small>${wrong?'повторить ошибки':'ошибок пока нет'}</small></a>
       </div></div>
     <div class="card"><h3>Практика <a href="#tasks">Все задачи →</a></h3><div class="sub">${tried?`${G.filter(g=>ts[g.id]&&ts[g.id][0]).length} из ${G.length} типов задач решено верно`:`${G.length} типов расчётных задач`}</div>
       ${tried?`<div class="sq">${G.map(g=>{ const x=ts[g.id]; return `<i class="${x?(x[0]?'k':'t'):''}" title="${esc(g.name)}"></i>`; }).join('')}</div>
       <div class="leg" style="margin-top:10px"><span><i style="background:#19486e"></i>решено</span><span><i style="background:#d8b43f"></i>с ошибками</span><span><i style="background:#d6e6ea"></i>не решали</span></div>`:`<div class="empty">Решите первые задачи — здесь появится карта: какие типы расчётов уже получаются, а какие нет.</div>`}
       <div class="mini">
-        <a href="#tasks-exam"><b>Пробная практика</b>${txs.length?spark(txs,12,16):''}<span class="v">${tx?tx.s+' / 16':'—'}</span><small>${tx?(tx.s>=12?'последняя сдана':'нужно 12'):'16 задач · 90 минут'}</small></a>
+        <a href="${FULL?'#tasks-exam':'#key'}"><b>${FULL?'':lockIco}Пробная практика</b>${txs.length?spark(txs,12,16):''}<span class="v">${tx?tx.s+' / 16':'—'}</span><small>${tx?(tx.s>=12?'последняя сдана':'нужно 12'):'16 задач · 90 минут'}</small></a>
         <a href="#tasks"><b>Случайная задача</b><span class="v">${G.length}</span><small>типов с решением</small></a>
       </div></div>
   </div>
@@ -320,7 +349,7 @@ function home(){
     <div class="card"><h3>Активность <span style="font-size:14px;font-weight:500;color:#566573">${streak?`${streak} ${plural(streak,'день','дня','дней')} подряд`:''}</span></h3><div class="sub">Последние 14 дней</div>
       <div class="days">${dayKeys.map(k=>{ const v=dd[k]||0; return `<i class="${v>=40?'l3':v>=15?'l2':v?'l1':''}" title="${k}: ${v}"></i>`; }).join('')}</div>
       <div class="dl"><span>2 недели назад</span><span>сегодня</span></div>
-      <div class="links"><a href="#sync">${sy.code?'Синхронизация: '+esc(sy.code):'Прогресс на всех устройствах'}</a><a href="#info">Запись на экзамен</a><a href="#topics">Поиск вопроса</a></div></div>
+      <div class="links"><a href="#key">${FULL?'Ключ доступа и устройства':'Ввести ключ доступа'}</a><a href="#info">Запись на экзамен</a><a href="#topics">Поиск вопроса</a></div></div>
   </div>`;
   if($('#cont')) $('#cont').onclick=()=>session(nxt[0],nxt[1]);
   app.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{ const [mi,ci]=b.dataset.c.split('.').map(Number); session(mi,ci); });
@@ -436,7 +465,7 @@ function topics(){
   const byT = k => QK[k] || [];
   app.innerHTML = `${back()}<h1>Темы курса</h1>
   <form class="sbox" id="sf" style="margin:14px 0 10px"><input class="search" id="sq" placeholder="Найти вопрос по словам" autocomplete="off"></form><p class="small mut">Сессия — до 20 вопросов: сначала ошибки, затем нерешённые. «На экзамене» — сколько вопросов главы в среднем попадается в билете из 80.</p>
-  ${M.map((m,mi)=>`<div class="mh">${esc(m.t)}</div><div class="mods">${m.chapters.map((c,ci)=>{ const qs=Q.filter(q=>inCh(q,mi,ci)), d=qs.filter(q=>qid(q) in st.done).length, w=qs.filter(q=>st.wrong[qid(q)]).length, id=mi+'.'+ci;
+  ${M.map((m,mi)=>`<div class="mh">${esc(m.t)}</div><div class="mods">${m.chapters.map((c,ci)=>{ if (locked(mi,ci)) return `<div class="chap"><div class="top"><div><div class="nm" style="color:var(--mut)">${lockIco}${ci+1}. ${esc(c.t)}</div><div class="info"><span>${chTotal(mi,ci)} вопросов</span><span class="ex-w">на экзамене ≈ ${Math.max(1,Math.round(EXW[mi+'.'+ci]||0))}</span></div></div><a class="btn sm o" href="#key" style="text-decoration:none">Открыть</a></div></div>`; const qs=Q.filter(q=>inCh(q,mi,ci)), d=qs.filter(q=>qid(q) in st.done).length, w=qs.filter(q=>st.wrong[qid(q)]).length, id=mi+'.'+ci;
     return `<div class="chap ${openC.has(id)?'open':''}" data-c="${id}"><div class="top"><div><div class="nm">${ci+1}. ${esc(c.t)}</div>
       <div class="info"><span class="pb"><i style="width:${qs.length?d/qs.length*100:0}%"></i></span><span>${d} из ${qs.length}</span>${w?`<span style="color:var(--bad)">ошибок ${w}</span>`:''}<span class="ex-w">на экзамене ≈ ${Math.max(1,Math.round(EXW[id]||0))}</span></div></div>
       <button class="btn sm" data-s="${id}">${d?'Продолжить':'Начать'}</button></div>
@@ -491,10 +520,10 @@ function tasks(){
   app.innerHTML = `${back()}<h1>Задачи</h1>
   <div class="chips" style="margin-top:22px"><button class="chip ${!tcat?'on':''}" data-c="">Все</button>${CATS.map(c=>`<button class="chip ${tcat===c?'on':''}" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div>
   <div class="row" style="margin:16px 0 8px"><button class="btn" id="rand">Случайная задача</button></div>
-  <div class="rows" style="margin-top:20px">${list.map(g=>`<button data-g="${g.id}"><div><b>${esc(g.name)}</b></div><span class="ar">→</span></button>`).join('')}</div>`;
+  <div class="rows" style="margin-top:20px">${list.map(g=>`<button data-g="${g.id}"><div><b style="${taskLocked(g)?'color:var(--mut)':''}">${taskLocked(g)?lockIco:''}${esc(g.name)}</b></div><span class="ar">${taskLocked(g)?'по ключу':'→'}</span></button>`).join('')}</div>`;
   app.querySelectorAll('.chip').forEach(b=>b.onclick=()=>{ tcat=b.dataset.c||null; tasks(); });
-  app.querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>taskOne(G.find(g=>g.id===b.dataset.g)));
-  $('#rand').onclick=()=>taskOne(pick(list));
+  app.querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>{ const g=G.find(g=>g.id===b.dataset.g); if(taskLocked(g)){ S.lockMsg='Этот тип задач доступен по ключу доступа.'; go('key'); } else taskOne(g); });
+  $('#rand').onclick=()=>{ const l=list.filter(g=>!taskLocked(g)); taskOne(pick(l.length?l:G.filter(g=>!taskLocked(g)))); };
 }
 function tstat(id, ok){ st.tstat=st.tstat||{}; const x=st.tstat[id]||[0,0]; if(ok) x[0]++; x[1]++; st.tstat[id]=x; }
 function taskOne(g){
@@ -509,7 +538,7 @@ function taskOne(g){
     $('#bk').onclick=()=>tasks();
     if(!checked){ const a=$('#a'); a.focus(); const ck=()=>{ const val=parseNum(a.value); if(val===null){ a.style.borderColor='var(--bad)'; return; } st.tdone=(st.tdone||0)+1; if(okNum(val,t)) st.tok=(st.tok||0)+1; tstat(g.id, okNum(val,t)); save(); view(true,val); };
       $('#ck').onclick=ck; a.onkeydown=e=>{ if(e.key==='Enter') ck(); }; $('#sh').onclick=()=>view(true,null); }
-    else { $('#nw').onclick=()=>taskOne(g); $('#rn').onclick=()=>taskOne(pick(G.filter(x=>!tcat||x.cat===tcat))); }
+    else { $('#nw').onclick=()=>taskOne(g); $('#rn').onclick=()=>{ const l=G.filter(x=>(!tcat||x.cat===tcat)&&!taskLocked(x)); taskOne(pick(l.length?l:G.filter(x=>!taskLocked(x)))); }; }
   };
   view(false); toTop();
 }
@@ -541,19 +570,15 @@ function taskExamFinish(){
 }
 
 (async () => {
-  try {
-    const [tr, qr] = await Promise.all([fetch(BASE+'nok-topics.json'), fetch(BASE+'nok-questions.json')]);
-    M = (await tr.json()).modules;
-    const reader = qr.body && qr.body.getReader ? qr.body.getReader() : null;
-    if (reader) { const parts = []; let got = 0; for (;;) { const {done, value} = await reader.read(); if (done) break; parts.push(value); got += value.length; app.innerHTML = `<div class="loader">Загружаем вопросы… ${nf(got/1048576,1)} МБ</div>`; }
-      const all = new Uint8Array(got); let o = 0; for (const p of parts) { all.set(p, o); o += p.length; } Q = JSON.parse(new TextDecoder().decode(all)); }
-    else Q = await qr.json();
-  } catch (e) { app.innerHTML = '<div class="loader">Не удалось загрузить вопросы. Обновите страницу. Расчётные задачи доступны в разделе «Задачи».</div>'; Q = []; M = []; }
-  Q = Q.filter(q => q.m);
-  calcW();
-  Q.forEach(q => { byId[qid(q)] = q; (QK[tkey(q)] = QK[tkey(q)] || []).push(q); });
+  try { M = (await (await fetch(DBASE + 'nok-topics.json')).json()).modules; calcW(); }
+  catch (e) { app.innerHTML = '<div class="loader">Не удалось загрузить тренажёр. Обновите страницу.</div>'; return; }
+  if (acc.key) {
+    app.innerHTML = '<div class="loader">Загружаем вопросы…</div>';
+    try { await authorize(acc.key); await loadFull(); }
+    catch (e) { accErr = ERR[e.code] || ERR.net; if (e.code && e.code !== 'net') { acc.key = ''; saveAcc(); } }
+  }
+  if (!FULL) { try { await loadDemo(); } catch (e) { setQ([]); } }
   route();
-  if (sy.code) pull().then(ok => { if (ok && ['home','topics'].includes(typeof VIEW !== 'undefined' ? VIEW : (location.hash||'#home').slice(1))) route(); });
 })();
 }
 }
