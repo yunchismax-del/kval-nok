@@ -33,6 +33,7 @@ const API = 'https://functions.yandexcloud.net/d4eapijusd13pd1u7fov';
 const BUY = 'https://fsfrexams.ru/#rec488790972';
 const DBASE = typeof BASE === 'undefined' ? '' : BASE;
 const AKEY = 'kval-nok-access', DKEY = 'kval-nok-dev';
+const PRODUCT = 'broker'; /* код тренажёра: один ключ может открывать несколько тренажёров */
 let acc = { key: '', exp: 0, dev: 0, max: 0, at: 0 }, FULL = false, accErr = '';
 try { acc = Object.assign(acc, JSON.parse(localStorage.getItem(AKEY) || '{}')); } catch (e) {}
 let DEV = ''; try { DEV = localStorage.getItem(DKEY) || ''; } catch (e) {}
@@ -41,6 +42,7 @@ const saveAcc = () => { try { localStorage.setItem(AKEY, JSON.stringify(acc)); }
 const ERR = { bad_key: 'Ключ не найден. Проверьте, что он введён без ошибок.', disabled: 'Ключ отключён. Напишите нам: fsfr-exams@yandex.ru.',
   expired: 'Срок действия ключа закончился. Напишите нам, чтобы продлить доступ: fsfr-exams@yandex.ru.',
   device_limit: 'Ключ уже активирован на максимальном числе устройств. Напишите нам, и мы сбросим список устройств: fsfr-exams@yandex.ru.',
+  no_product: 'Этот ключ не открывает тренажёр по брокерской и дилерской деятельности. Если вы купили этот курс, напишите нам: fsfr-exams@yandex.ru.',
   net: 'Не удалось связаться с сервером. Проверьте интернет и попробуйте ещё раз.' };
 let pushT = null;
 const FIELDS = ['done','wrong','hist','tstat','days','chk','examDate','last'];
@@ -67,16 +69,16 @@ function merge(a, b){
 function schedulePush(){ if (!FULL) return; clearTimeout(pushT); pushT = setTimeout(push, 15000); }
 async function push(keepalive){
   if (!FULL) return; clearTimeout(pushT); pushT = null;
-  try { await api({ action: 'put', key: acc.key, dev: DEV, data: payload() }, keepalive); acc.at = Date.now(); saveAcc(); } catch (e) {}
+  try { await api({ action: 'put', key: acc.key, dev: DEV, p: PRODUCT, data: payload() }, keepalive); acc.at = Date.now(); saveAcc(); } catch (e) {}
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && pushT) push(true); });
 async function authorize(key){
-  const j = await api({ action: 'auth', key, dev: DEV });
+  const j = await api({ action: 'auth', key, dev: DEV, p: PRODUCT });
   acc = { key, exp: j.expires, dev: j.devices, max: j.max_dev, at: Date.now() }; saveAcc();
   Object.assign(st, merge(st, j.data)); try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {}
 }
 async function loadFull(){
-  const j = await api({ action: 'content', key: acc.key, dev: DEV });
+  const j = await api({ action: 'content', key: acc.key, dev: DEV, p: PRODUCT });
   const bin = Uint8Array.from(atob(j.z), c => c.charCodeAt(0));
   const txt = await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
   setQ(JSON.parse(txt)); FULL = true;
@@ -620,7 +622,7 @@ function taskExamFinish(){
   if (acc.key) {
     app.innerHTML = '<div class="loader">Загружаем вопросы…</div>';
     try { await authorize(acc.key); await loadFull(); }
-    catch (e) { accErr = ERR[e.code] || ERR.net; if (e.code && e.code !== 'net') { acc.key = ''; saveAcc(); } }
+    catch (e) { accErr = ERR[e.code] || ERR.net; if (e.code && e.code !== 'net' && e.code !== 'no_product') { acc.key = ''; saveAcc(); } }
   }
   if (!FULL) { try { await loadDemo(); } catch (e) { setQ([]); } }
   route();
